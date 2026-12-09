@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   buildManagedCodexNativeHookCommand,
@@ -118,7 +118,7 @@ describe("codex hooks helpers", () => {
 
     assert.equal(
       command,
-      "& 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' -NoProfile -ExecutionPolicy Bypass -File 'C:\\Users\\Ada Lovelace\\.codex\\hooks\\omx-native-hook-windows-shim.ps1'",
+      "try { & 'C:\\Users\\Ada Lovelace\\.codex\\hooks\\omx-native-hook-windows-shim.ps1'; exit $LASTEXITCODE } catch [System.Management.Automation.PSSecurityException] { & 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' -NoProfile -ExecutionPolicy Bypass -File 'C:\\Users\\Ada Lovelace\\.codex\\hooks\\omx-native-hook-windows-shim.ps1'; exit $LASTEXITCODE }",
     );
     assert.doesNotMatch(command ?? "", /codex-native-hook\.js/);
     assert.doesNotMatch(command ?? "", /^"[A-Z]:\\/i);
@@ -130,6 +130,11 @@ describe("codex hooks helpers", () => {
     const managed = `& 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' -NoProfile -ExecutionPolicy Bypass -File '${shimPath}'`;
 
     assert.equal(parseManagedCodexNativeHookWindowsShimCommand(managed), shimPath);
+    const inProcess = buildManagedCodexNativeHookCommand("C:\\omx", {
+      platform: "win32",
+      codexHomeDir: "C:\\Users\\Ada Lovelace\\.codex",
+    });
+    assert.equal(parseManagedCodexNativeHookWindowsShimCommand(inProcess), shimPath);
     assert.equal(
       parseManagedCodexNativeHookWindowsShimCommand(
         `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${shimPath}"`,
@@ -142,16 +147,16 @@ describe("codex hooks helpers", () => {
       managed.replace("omx-native-hook-windows-shim.ps1", "foreign-hook.ps1"),
       `${managed}; Write-Host modified`,
       managed.replace("& ", "'&' "),
+      `${inProcess}; Write-Host modified`,
+      inProcess.replace("PSSecurityException", "Exception"),
+      inProcess.replace(shimPath, shimPath.replace("Ada Lovelace", "Other User")),
     ]) {
       assert.equal(parseManagedCodexNativeHookWindowsShimCommand(command), null);
     }
   });
 
   it("accepts quoted POSIX and PowerShell path operators while rejecting unquoted operators", () => {
-    const directCommand = buildManagedCodexNativeHookCommand(
-      "/repo with spaces;|<> (fixture) $literal/O'Brien",
-      { platform: "linux" },
-    );
+    const directCommand = "node \"/repo with spaces;|<> (fixture) \\$literal/O'Brien/dist/scripts/codex-native-hook.js\"";
     const packageRoot = "D:\\Program Files\\O'Brien\\hook (fixture) $literal\\oh-my-codex";
     const codexHome = "C:\\Users\\O'Brien\\.codex (fixture) $literal";
     const shimPath = "C:\\Users\\O'Brien\\.codex (fixture) $literal\\hooks\\omx-native-hook-windows-shim.ps1";
@@ -344,7 +349,7 @@ describe("codex hooks helpers", () => {
     });
     const merge = planManagedCodexHooksMerge(source, "/repo", "/fixture codex home/hooks.json", options);
     const removal = planManagedCodexHooksRemoval(source, "/fixture codex home/hooks.json", options);
-    assert.match(command, /-File '\\fixture codex home\\hooks\\omx-native-hook-windows-shim\.ps1'$/);
+    assert.match(command, /-File '\\fixture codex home\\hooks\\omx-native-hook-windows-shim\.ps1'; exit \$LASTEXITCODE \}$/);
     assert.equal(isManagedCodexHookCommand(command), false);
     assert.equal(merge.ok, true);
     assert.equal(removal.ok, true);
@@ -790,8 +795,8 @@ describe("codex hooks helpers", () => {
     assert.equal(commandHook?.commandWindows, undefined);
     assert.equal(commandHook?.command_windows, undefined);
     assert.equal(
-      commandHook?.command,
-      "& 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' -NoProfile -ExecutionPolicy Bypass -File 'C:\\Users\\Ada Lovelace\\.codex\\hooks\\omx-native-hook-windows-shim.ps1'",
+      parseManagedCodexNativeHookWindowsShimCommand(String(commandHook?.command)),
+      "C:\\Users\\Ada Lovelace\\.codex\\hooks\\omx-native-hook-windows-shim.ps1",
     );
   });
 
@@ -805,9 +810,9 @@ describe("codex hooks helpers", () => {
       },
     );
 
-    assert.equal(
+    assert.match(
       command,
-      "& 'E:\\WINNT\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' -NoProfile -ExecutionPolicy Bypass -File 'C:\\Users\\Ada Lovelace\\.codex\\hooks\\omx-native-hook-windows-shim.ps1'",
+      /E:\\WINNT\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe/,
     );
   });
 
@@ -846,8 +851,9 @@ describe("codex hooks helpers", () => {
       .map((hook) => hook.command);
 
     assert.ok(commands.includes("echo keep-me"));
-    assert.ok(commands.includes(
-      "& 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' -NoProfile -ExecutionPolicy Bypass -File 'C:\\Users\\Ada Lovelace\\.codex\\hooks\\omx-native-hook-windows-shim.ps1'",
+    assert.ok(commands.some((command) =>
+      command !== undefined && parseManagedCodexNativeHookWindowsShimCommand(command) ===
+        "C:\\Users\\Ada Lovelace\\.codex\\hooks\\omx-native-hook-windows-shim.ps1",
     ));
   });
 
@@ -1075,7 +1081,7 @@ describe("codex hooks helpers", () => {
           "process.stdin.on('data', (chunk) => chunks.push(chunk));",
           "process.stdin.on('end', () => {",
           "  const input = Buffer.concat(chunks).toString('utf8');",
-          "  const parsed = JSON.parse(input);",
+          "  const parsed = JSON.parse(input.replace(/^\\uFEFF/, ''));",
           "  process.stdout.write(`stdout:${parsed.last_user_message.length}:${parsed.last_user_message.slice(0, 2)}`);",
           "  process.stderr.write(`stderr:${parsed.last_user_message.slice(-6)}`);",
           "  process.exit(17);",
@@ -1092,23 +1098,35 @@ describe("codex hooks helpers", () => {
         }),
       );
 
-      const result = spawnSync(
-        shell,
-        ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", shimPath],
-        {
-          input: JSON.stringify({
-            hook_event_name: "Stop",
-            last_user_message: "这是 oh-my-codex PowerShell shim 回归测试，用长中文多字节 stdin JSON 验证不会触发截断。".repeat(600),
-          }),
+      const policies: string[][] = [["-ExecutionPolicy", "Bypass", "-File", shimPath]];
+      if (process.platform === "win32") {
+        const codexHomeDir = join(wd, "用户 home O'Brien");
+        await mkdir(join(codexHomeDir, "hooks"), { recursive: true });
+        const managedShim = buildManagedCodexNativeHookWindowsShimPath(codexHomeDir);
+        await writeFile(managedShim, buildManagedCodexNativeHookWindowsShimContent(pkgRoot, {
+          hookScriptPath: hookPath,
+          nodePath: process.execPath,
+        }));
+        const command = buildManagedCodexNativeHookCommand(pkgRoot, { codexHomeDir });
+        policies.push(
+          ["-ExecutionPolicy", "Bypass", "-Command", command],
+          ["-ExecutionPolicy", "Restricted", "-Command", command],
+        );
+      }
+
+      const expectedMessage = "这是 oh-my-codex PowerShell shim 回归测试，用长中文多字节 stdin JSON 验证不会触发截断。".repeat(600);
+      for (const [index, args] of policies.entries()) {
+        const result: SpawnSyncReturns<string> = spawnSync(shell, ["-NoProfile", ...args], {
+          input: JSON.stringify({ hook_event_name: "Stop", last_user_message: expectedMessage }),
           encoding: "utf-8",
           maxBuffer: 1024 * 1024 * 10,
-        },
-      );
-
-      assert.equal(result.status, 17);
-      const expectedMessage = "这是 oh-my-codex PowerShell shim 回归测试，用长中文多字节 stdin JSON 验证不会触发截断。".repeat(600);
-      assert.equal(result.stdout, `stdout:${expectedMessage.length}:这是`);
-      assert.equal(result.stderr, "stderr:会触发截断。");
+          timeout: 15_000,
+        });
+        assert.ifError(result.error);
+        assert.equal(result.status, 17, `launch variant ${index}: ${result.stderr}`);
+        assert.equal(result.stdout, `stdout:${expectedMessage.length}:这是`);
+        assert.equal(result.stderr, "stderr:会触发截断。");
+      }
     } finally {
       await rm(wd, { recursive: true, force: true });
     }

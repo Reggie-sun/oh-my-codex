@@ -444,6 +444,17 @@ export function buildManagedCodexNativeHookWindowsShimContent(
   ].join("\n");
 }
 
+function buildWindowsShimFallbackCommand(powerShellPath: string, shimPath: string): string {
+  return `& ${quotePowerShellLiteral(powerShellPath)} -NoProfile -ExecutionPolicy Bypass -File ${quotePowerShellLiteral(shimPath)}`;
+}
+
+function buildWindowsShimCommand(powerShellPath: string, shimPath: string): string {
+  const fallback = buildWindowsShimFallbackCommand(powerShellPath, shimPath);
+  // Codex already runs Windows hook commands in PowerShell. Reuse it when the
+  // generated script can run under its current execution policy.
+  return `try { & ${quotePowerShellLiteral(shimPath)}; exit $LASTEXITCODE } catch [System.Management.Automation.PSSecurityException] { ${fallback}; exit $LASTEXITCODE }`;
+}
+
 export function buildManagedCodexNativeHookCommand(
   pkgRoot: string,
   optionsOrPlatform: HookCommandPlatform | ManagedCodexHookOptions = process.platform,
@@ -457,7 +468,7 @@ export function buildManagedCodexNativeHookCommand(
     const codexHomeDir = options.codexHomeDir ?? dirname(pkgRoot);
     const shimPath = buildManagedCodexNativeHookWindowsShimPath(codexHomeDir);
     const powerShellPath = resolveWindowsPowerShellPath(options.env);
-    return `& ${quotePowerShellLiteral(powerShellPath)} -NoProfile -ExecutionPolicy Bypass -File ${quotePowerShellLiteral(shimPath)}`;
+    return buildWindowsShimCommand(powerShellPath, shimPath);
   }
   const hookScript = join(pkgRoot, "dist", "scripts", "codex-native-hook.js");
 
@@ -1725,6 +1736,20 @@ function hasStaticWindowsShimCommandGrammar(command: string): boolean {
     hasNativeHookShimSuffix(shimPath);
 }
 
+function parseInProcessWindowsShimPath(command: string): string | null {
+  if (!command.startsWith("try { & ")) return null;
+  const literals = command.match(/'(?:[^'\r\n]|'')*'/g);
+  if (literals?.length !== 3) return null;
+  const shimPath = literals[0]!.slice(1, -1).replace(/''/g, "'");
+  const powerShellPath = literals[1]!.slice(1, -1).replace(/''/g, "'");
+  return isSupportedPowerShellExecutablePath(powerShellPath) &&
+    isValidWindowsFilesystemPath(shimPath) &&
+    hasNativeHookShimSuffix(shimPath) &&
+    command === buildWindowsShimCommand(powerShellPath, shimPath)
+    ? shimPath
+    : null;
+}
+
 /**
  * Parse an OMX Windows shim invocation using the managed-command ownership
  * grammar. Returns the validated shim path; returns null for every other
@@ -1735,6 +1760,13 @@ export function parseManagedCodexNativeHookWindowsShimCommand(
   command: string,
   options?: ManagedCodexHookOptions,
 ): string | null {
+  const inProcessShimPath = parseInProcessWindowsShimPath(command);
+  if (inProcessShimPath !== null) {
+    return isNativeHookShimPath(inProcessShimPath) ||
+        (options !== undefined && isExactCurrentWindowsShimCommand(command, "win32", options))
+      ? inProcessShimPath
+      : null;
+  }
   const parsed = tokenizePowerShellCommand(command);
   const shimPath = parsed?.tokens[5]?.value;
   return shimPath !== undefined &&
@@ -1835,17 +1867,20 @@ function isValidManagedCommand(command: string, platform: HookCommandPlatform): 
     (platform === "win32" && isValidWindowsShimCommand(command));
 }
 
-function buildExactCurrentWindowsHostShimCommand(
+function buildExactCurrentWindowsHostShimCommands(
   options: ManagedCodexHookOptions,
-): string | null {
+): string[] {
   if (
     process.platform === "win32" ||
     (options.platform ?? process.platform) !== "win32" ||
     options.codexHomeDir === undefined
-  ) return null;
+  ) return [];
   const shimPath = join(options.codexHomeDir, ...WINDOWS_NATIVE_HOOK_SHIM_RELATIVE_PATH);
   const powerShellPath = resolveWindowsPowerShellPath(options.env);
-  return `& ${quotePowerShellLiteral(powerShellPath)} -NoProfile -ExecutionPolicy Bypass -File ${quotePowerShellLiteral(shimPath)}`;
+  return [
+    buildWindowsShimCommand(powerShellPath, shimPath),
+    buildWindowsShimFallbackCommand(powerShellPath, shimPath),
+  ];
 }
 
 /**
@@ -1862,11 +1897,10 @@ function isExactCurrentWindowsShimCommand(
   if (
     platform !== "win32" ||
     (options.platform ?? process.platform) !== "win32" ||
-    options.codexHomeDir === undefined ||
-    !hasStaticWindowsShimCommandGrammar(command)
+    options.codexHomeDir === undefined
   ) return false;
   return command === buildManagedCodexNativeHookCommand("", options) ||
-    command === buildExactCurrentWindowsHostShimCommand(options);
+    buildExactCurrentWindowsHostShimCommands(options).includes(command);
 }
 
 function isValidHistoricalManagedCommand(command: string): boolean {

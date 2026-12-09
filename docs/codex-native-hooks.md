@@ -20,6 +20,8 @@ installs and older Codex versions that do not report `plugin_hooks`:
 - `.codex/hooks.json` → registers the OMX-managed native hook command while preserving non-OMX hook entries already in the file
 - `.codex/config.toml` → also records `hooks.state."<hooks.json>:<event>:<group>:<handler>".trusted_hash` for the OMX-owned wrappers so recent Codex releases do not require a manual `/hooks` review for setup-managed hooks
 
+On Windows, the managed command runs the byte-forwarding shim in Codex's PowerShell process. If the execution policy rejects the script, the command uses the existing Windows PowerShell launcher. Setup refreshes trust for the generated command and keeps the legacy command recognizable for upgrades and uninstall.
+
 Compatibility note: Codex CLI 0.129/0.130 treats `hooks` as the canonical stable feature key and keeps `codex_hooks` only as a legacy alias. Some public hook examples may still show `[features].codex_hooks = true`; OMX-generated fallback config intentionally emits `[features].hooks = true` while setup/uninstall migration paths still accept and normalize older `codex_hooks` entries so existing user configs do not lose hook enablement.
 
 Plugin cache publication and live-pin registration resolve the configured Codex
